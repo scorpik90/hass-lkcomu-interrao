@@ -120,7 +120,7 @@ def routine_collect_images(images_root_path: str):
             move_next_saved_image(providers_path, provider_type_code, stuff_type)
 
 
-RAW_ROOT_URL = "https://raw.githubusercontent.com/alryaz/hass-lkcomu-interrao/main"
+RAW_ROOT_URL = "https://raw.githubusercontent.com/scorpik90/hass-lkcomu-interrao/main"
 RAW_IMAGES_URL = RAW_ROOT_URL + "/images"
 RAW_HEADERS_URL = RAW_IMAGES_URL + "/headers"
 

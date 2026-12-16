@@ -1,10 +1,11 @@
+from __future__ import annotations
+
 """Inter RAO integration config and option flow handlers"""
 
 import asyncio
 import logging
 from collections import OrderedDict
 from datetime import timedelta
-from functools import partial
 from typing import (
     Any,
     ClassVar,
@@ -32,7 +33,7 @@ from homeassistant.const import (
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
-from custom_components.lkcomu_interrao._util import import_api_cls
+from custom_components.lkcomu_interrao._util import async_import_api_cls
 from custom_components.lkcomu_interrao.const import (
     API_TYPE_DEFAULT,
     API_TYPE_NAMES,
@@ -45,14 +46,36 @@ from custom_components.lkcomu_interrao.const import (
     DATA_ENTITIES,
     DOMAIN,
 )
-from inter_rao_energosbyt.const import DEFAULT_USER_AGENT
-from inter_rao_energosbyt.exceptions import EnergosbytException
-from inter_rao_energosbyt.interfaces import (
-    AbstractAccountWithMeters,
-    AbstractMeter,
-    Account,
-    BaseEnergosbytAPI,
+
+if TYPE_CHECKING:
+    from inter_rao_energosbyt.interfaces import (
+        AbstractAccountWithMeters,
+        AbstractMeter,
+        Account,
+        BaseEnergosbytAPI,
+    )
+
+# Fallback used only when the library cannot be imported at runtime.
+_DEFAULT_USER_AGENT_FALLBACK = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 )
+
+
+def _get_default_user_agent() -> str:
+    try:
+        from inter_rao_energosbyt.const import DEFAULT_USER_AGENT  # type: ignore
+
+        return _get_default_user_agent()
+    except Exception:
+        return _DEFAULT_USER_AGENT_FALLBACK
+
+
+def _get_energosbyt_exception_cls():
+    from inter_rao_energosbyt.exceptions import EnergosbytException
+
+    return EnergosbytException
+
 
 if TYPE_CHECKING:
     from custom_components.lkcomu_interrao._base import LkcomuInterRAOEntity
@@ -76,7 +99,6 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Inter RAO config entries."""
 
     VERSION = 1
-    CONNECTION_CLASS = config_entries.CONN_CLASS_CLOUD_POLL
 
     CACHED_API_TYPE_NAMES: ClassVar[Optional[Dict[str, Any]]] = {}
 
@@ -115,22 +137,19 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> Dict[str, Any]:
         """Handle a flow start."""
         if self.schema_user is None:
-            try:
-                # noinspection PyUnresolvedReferences
-                from fake_useragent import UserAgent, FakeUserAgentError
-
-            except ImportError:
-                default_user_agent = DEFAULT_USER_AGENT
-
-            else:
+            def _pick_user_agent() -> str:
+                fallback = _get_default_user_agent()
                 try:
-                    loop = asyncio.get_event_loop()
-                    ua = await loop.run_in_executor(
-                        None, partial(UserAgent, fallback=DEFAULT_USER_AGENT)
-                    )
-                    default_user_agent = ua["google chrome"]
-                except FakeUserAgentError:
-                    default_user_agent = DEFAULT_USER_AGENT
+                    # noinspection PyUnresolvedReferences
+                    from fake_useragent import UserAgent
+                except Exception:
+                    return fallback
+                try:
+                    return UserAgent(fallback=fallback)["google chrome"]
+                except Exception:
+                    return fallback
+
+            default_user_agent = await self.hass.async_add_executor_job(_pick_user_agent)
 
             schema_user = OrderedDict()
             schema_user[vol.Required(CONF_TYPE, default=API_TYPE_DEFAULT)] = vol.In(
@@ -151,8 +170,8 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_abort(reason="already_configured_service")
 
         try:
-            api_cls = import_api_cls(type_)
-        except (ImportError, AttributeError):
+            api_cls = await async_import_api_cls(self.hass, type_)
+        except (ImportError, AttributeError, ModuleNotFoundError):
             _LOGGER.error("Could not find API type: %s", type_)
             return self.async_abort(reason="api_load_error")
 
@@ -163,8 +182,9 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
         ) as api:
             try:
                 await api.async_authenticate()
-
-            except EnergosbytException as e:
+            except Exception as e:
+                if not isinstance(e, _get_energosbyt_exception_cls()):
+                    raise
                 _LOGGER.error(f"Authentication error: {repr(e)}")
                 return self.async_show_form(
                     step_id="user",
@@ -174,8 +194,9 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
 
             try:
                 self._accounts = await api.async_update_accounts()
-
-            except EnergosbytException as e:
+            except Exception as e:
+                if not isinstance(e, _get_energosbyt_exception_cls()):
+                    raise
                 _LOGGER.error(f"Request error: {repr(e)}")
                 return self.async_show_form(
                     step_id="user",
@@ -193,7 +214,6 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
         accounts, current_config = self._accounts, self._current_config
         if user_input is None:
             if accounts is None or current_config is None:
-                print("CONFIGS ARE NONE", accounts, current_config)
                 return await self.async_step_user()
 
             return self.async_show_form(
@@ -219,11 +239,14 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
                 user_input[CONF_ACCOUNTS], True
             )
 
+        try:
+            api_cls = await async_import_api_cls(self.hass, current_config[CONF_TYPE])
+        except (ImportError, AttributeError, ModuleNotFoundError):
+            _LOGGER.error("Could not find API type: %s", current_config[CONF_TYPE])
+            return self.async_abort(reason="api_load_error")
+
         return self.async_create_entry(
-            title=self.make_entry_title(
-                import_api_cls(current_config[CONF_TYPE]),
-                current_config[CONF_USERNAME],
-            ),
+            title=self.make_entry_title(api_cls, current_config[CONF_USERNAME]),
             data=_flatten(current_config),
         )
 
@@ -239,7 +262,11 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
         if await self._check_entry_exists(type_, username):
             return self.async_abort(reason="already_exists")
 
-        api_cls = import_api_cls(type_)
+        try:
+            api_cls = await async_import_api_cls(self.hass, type_)
+        except (ImportError, AttributeError, ModuleNotFoundError):
+            _LOGGER.error("Could not find API type: %s", type_)
+            return self.async_abort(reason="api_load_error")
 
         return self.async_create_entry(
             title=self.make_entry_title(api_cls, username),
@@ -275,15 +302,20 @@ class InterRAOOptionsFlow(OptionsFlow):
             account.code for account in accounts.values() if account.code is not None
         }
 
-        aws = (
-            account.async_get_meters()
-            for account in accounts
-            if isinstance(account, AbstractAccountWithMeters)
-        )
+        try:
+            from inter_rao_energosbyt.interfaces import AbstractAccountWithMeters as _AWM
+        except Exception:
+            _AWM = None  # type: ignore[assignment]
 
-        meters_maps: Iterable[Mapping[int, "AbstractMeter"]] = await asyncio.gather(
-            *aws
-        )
+        aws = []
+        for account in accounts:
+            if _AWM is None or isinstance(account, _AWM):
+                # Best-effort: only accounts with meters support this call.
+                get_meters = getattr(account, "async_get_meters", None)
+                if get_meters is not None:
+                    aws.append(get_meters())
+
+        meters_maps = await asyncio.gather(*aws) if aws else []
         meter_codes = set()
 
         for meters_map in meters_maps:
@@ -302,7 +334,9 @@ class InterRAOOptionsFlow(OptionsFlow):
             try:
                 self.config_codes = await self.async_fetch_config_codes()
                 config_codes = self.config_codes
-            except EnergosbytException:
+            except Exception as e:
+                if not isinstance(e, _get_energosbyt_exception_cls()):
+                    raise
                 self.use_text_fields = True
                 config_codes = {}
 
@@ -454,7 +488,7 @@ class InterRAOOptionsFlow(OptionsFlow):
             vol.Optional(CONF_USE_TEXT_FIELDS, default=self.use_text_fields)
         ] = cv.boolean
 
-        default_user_agent = all_cfg.get(CONF_USER_AGENT) or DEFAULT_USER_AGENT
+        default_user_agent = all_cfg.get(CONF_USER_AGENT) or _get_default_user_agent()
         schema_dict[vol.Optional(CONF_USER_AGENT, default=default_user_agent)] = (
             cv.string
         )

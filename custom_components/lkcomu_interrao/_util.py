@@ -1,7 +1,9 @@
 import asyncio
 import datetime
+import importlib
 import re
 from datetime import timedelta
+from functools import lru_cache
 from typing import (
     Any,
     Callable,
@@ -23,8 +25,6 @@ from homeassistant.helpers.entity_platform import EntityPlatform
 from homeassistant.core import HomeAssistant
 
 from custom_components.lkcomu_interrao.const import DOMAIN
-from inter_rao_energosbyt.enums import ProviderType
-from inter_rao_energosbyt.exceptions import EnergosbytException
 
 if TYPE_CHECKING:
     from inter_rao_energosbyt.interfaces import BaseEnergosbytAPI
@@ -60,10 +60,25 @@ def _find_existing_entry(
             return config_entry
 
 
+@lru_cache(maxsize=None)
 def import_api_cls(type_: str) -> Type["BaseEnergosbytAPI"]:
-    return __import__(
-        "inter_rao_energosbyt.api." + type_, globals(), locals(), ("API",)
-    ).API
+    """Import API class for the given provider type.
+
+    Note: this performs a blocking import. In async contexts use
+    async_import_api_cls() to avoid blocking the event loop.
+    """
+    module = importlib.import_module("inter_rao_energosbyt.api." + type_)
+    return module.API
+
+
+async def async_import_api_cls(
+    hass: HomeAssistant, type_: str
+) -> Type["BaseEnergosbytAPI"]:
+    """Import API class without blocking the event loop."""
+    import_executor = getattr(hass, "async_add_import_executor_job", None)
+    if import_executor is not None:
+        return await import_executor(import_api_cls, type_)
+    return await hass.async_add_executor_job(import_api_cls, type_)
 
 
 _RE_USERNAME_MASK = re.compile(r"^(\W*)(.).*(.)$")
@@ -86,6 +101,8 @@ def _make_code_search_index(code):
 async def async_get_icons_for_providers(
     api: "BaseEnergosbytAPI", provider_types: Set[int]
 ) -> Dict[str, str]:
+    from inter_rao_energosbyt.enums import ProviderType
+
     session = api._session
     base_url = api.BASE_URL
     icons = {}
@@ -162,6 +179,8 @@ async def with_auto_auth(
     *args,
     **kwargs,
 ) -> _RT:
+    from inter_rao_energosbyt.exceptions import EnergosbytException
+
     try:
         return await async_getter(*args, **kwargs)
     except EnergosbytException:

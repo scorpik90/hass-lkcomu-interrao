@@ -33,7 +33,7 @@ from custom_components.lkcomu_interrao._util import (
     _find_existing_entry,
     _make_log_prefix,
     async_get_icons_for_providers,
-    import_api_cls,
+    async_import_api_cls,
     mask_username,
 )
 from custom_components.lkcomu_interrao.const import (
@@ -47,7 +47,6 @@ from custom_components.lkcomu_interrao.const import (
     DATA_API_OBJECTS,
     DATA_ENTITIES,
     DATA_FINAL_CONFIG,
-    DATA_PROVIDER_LOGOS,
     DATA_PROVIDER_LOGOS,
     DATA_UPDATE_DELEGATORS,
     DATA_UPDATE_LISTENERS,
@@ -257,11 +256,9 @@ async def async_setup_entry(
         )
     )
 
-    from inter_rao_energosbyt.exceptions import EnergosbytException
-
     try:
-        api_cls = import_api_cls(type_)
-    except (ImportError, AttributeError):
+        api_cls = await async_import_api_cls(hass, type_)
+    except (ImportError, AttributeError, ModuleNotFoundError):
         _LOGGER.error(
             log_prefix
             + (
@@ -277,6 +274,9 @@ async def async_setup_entry(
             )
         )
         return False
+
+    # Safe after provider module load (avoids blocking event loop on first import).
+    from inter_rao_energosbyt.exceptions import EnergosbytException
 
     api_object = api_cls(
         username=username,

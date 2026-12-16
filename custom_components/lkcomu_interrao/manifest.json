@@ -1,16 +1,16 @@
 {
     "domain": "lkcomu_interrao",
     "name": "Inter RAO Personal Cabinet (Energosbyt)",
-    "codeowners": ["@alryaz"],
+    "codeowners": ["@alryaz", "@scorpik90"],
     "config_flow": true,
     "dependencies": [],
-    "documentation": "https://github.com/alryaz/hass-lkcomu-interrao",
+    "documentation": "https://github.com/scorpik90/hass-lkcomu-interrao",
     "iot_class": "cloud_polling",
-    "issue_tracker": "https://github.com/alryaz/hass-lkcomu-interrao/issues",
+    "issue_tracker": "https://github.com/scorpik90/hass-lkcomu-interrao/issues",
     "requirements": [
         "python-dateutil==2.8.1",
         "fake_useragent==0.1.11",
         "inter-rao-energosbyt-python==0.0.23"
     ],
-    "version": "2025.12"
+    "version": "2026.04.0"
 }

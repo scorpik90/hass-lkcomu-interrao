@@ -252,6 +252,20 @@ _<sup>1</sup> ... в том случае, если лицевой счёт пр�
 
 <hr>
 
+
+### Показания счётчика по зонам/тарифам (для Energy / Powercalc)
+
+Начиная с этой версии форка интеграция дополнительно создаёт **числовые** сенсоры показаний по каждой зоне счётчика.
+Это нужно для Home Assistant Energy Dashboard и интеграций вроде Powercalc (им нужен `device_class`/`state_class`/`unit_of_measurement`).
+
+- Формат entity_id: `sensor.<provider>_<account>_meter_<meter>_<zone>_indication` (например `..._meter_123456_t1_indication`)
+- Состояние: последнее переданное/актуальное накопительное показание по зоне (`last_indication`, fallback на `today_indication`)
+- `state_class`: `total_increasing`
+- Для электричества выставляется `device_class: energy` и `unit_of_measurement: kWh` (для воды/газа — `water`/`gas` и `m³`, если тип определён).
+- Существующий сенсор статуса счётчика (`..._meter_<code>`) сохранён для совместимости и сервисов `push_indications` / `calculate_indications`.
+
+> Если у вас счётчик нестандартного типа и класс/единица определились неверно, пришлите атрибуты сущности счётчика в issue репозитория форка.
+
 ### Счётчики &mdash; `lkcomu_interrao_meter`
 
 > **Домен объектов:** `sensor`

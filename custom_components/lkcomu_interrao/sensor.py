@@ -37,6 +37,8 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import slugify
 
+from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
+
 from custom_components.lkcomu_interrao._base import (
     LkcomuInterRAOEntity,
     SupportedServicesType,
@@ -192,6 +194,39 @@ def get_supported_features(
 
     return features
 
+
+
+def _guess_meter_resource(meter: "AbstractMeter", account: "Account") -> tuple[Optional[str], Optional[str]]:
+    """Return (device_class, unit) for a meter/zone indication."""
+    hay = " ".join(
+        str(x or "")
+        for x in (
+            getattr(meter, "model", None),
+            getattr(meter, "name", None),
+            getattr(meter, "code", None),
+            getattr(account, "provider_name", None),
+        )
+    ).lower()
+
+    st = getattr(account, "service_type", None)
+    if st is not None:
+        hay += " " + str(getattr(st, "name", st)).lower()
+
+    # Electricity
+    if any(k in hay for k in ("элект", "electric", "kwh", "квт", "энерг", "свет")):
+        return (SensorDeviceClass.ENERGY, "kWh")
+    # Gas
+    if any(k in hay for k in ("газ", "gas")):
+        return (SensorDeviceClass.GAS, "m³")
+    # Hot / cold water
+    if any(k in hay for k in ("гвс", "горяч", "hot water", "гор. вод", "гор вод")):
+        return (SensorDeviceClass.WATER, "m³")
+    if any(k in hay for k in ("хвс", "холод", "cold water", "хол. вод", "хол вод", "вод", "water")):
+        return (SensorDeviceClass.WATER, "m³")
+    # Heating / thermal energy (no dedicated HA device class; keep unit)
+    if any(k in hay for k in ("гкал", "отоп", "тепл", "heat", "thermal", "gcal")):
+        return (None, "Gcal")
+    return (None, None)
 
 class LkcomuAccount(LkcomuInterRAOEntity[Account]):
     """The class for this sensor"""
@@ -1048,8 +1083,169 @@ class LkcomuLastInvoice(LkcomuInterRAOEntity[AbstractAccountWithInvoices]):
         self._last_invoice = await self._account.async_get_last_invoice()
 
 
+
+class LkcomuMeterIndication(LkcomuInterRAOEntity[AbstractAccountWithMeters]):
+    """Numeric meter zone indication sensor (for Energy dashboard / Powercalc)."""
+
+    config_key: ClassVar[str] = CONF_METERS
+
+    def __init__(
+        self,
+        account: AbstractAccountWithMeters,
+        account_config: ConfigType,
+        meter: AbstractMeter,
+        zone_id: str,
+    ) -> None:
+        super().__init__(account, account_config)
+        self._meter = meter
+        self._zone_id = str(zone_id)
+        self.entity_id = "sensor." + slugify(
+            f"{self.account_provider_code or 'unknown'}_{account.code}_meter_{meter.code}_{self._zone_id}_indication"
+        )
+
+    @property
+    def code(self) -> str:
+        return str(self._meter.code)
+
+    @property
+    def unique_id(self) -> str:
+        met = self._meter
+        acc = met.account
+        return f"{acc.api.__class__.__name__}_meter_{acc.id}_{met.id}_{self._zone_id}_indication"
+
+    @property
+    def name_format_values(self) -> Mapping[str, Any]:
+        meter = self._meter
+        return {
+            FORMAT_VAR_ID: str(meter.id or "<unknown>"),
+            FORMAT_VAR_CODE: str(meter.code) + " " + self._zone_id.upper(),
+            FORMAT_VAR_TYPE_EN: "meter indication",
+            FORMAT_VAR_TYPE_RU: "показание счётчика",
+        }
+
+    @property
+    def icon(self) -> str:
+        dc = self.device_class
+        if dc in (SensorDeviceClass.ENERGY, "energy"):
+            return "mdi:lightning-bolt"
+        if dc in (SensorDeviceClass.GAS, "gas"):
+            return "mdi:fire"
+        if dc in (SensorDeviceClass.WATER, "water"):
+            return "mdi:water"
+        return "mdi:counter"
+
+    @property
+    def device_class(self) -> Optional[str]:
+        dc, _unit = _guess_meter_resource(self._meter, self._account)
+        return str(dc) if dc is not None else None
+
+    @property
+    def state_class(self) -> str:
+        return str(SensorStateClass.TOTAL_INCREASING)
+
+    @property
+    def unit_of_measurement(self) -> Optional[str]:
+        zone = (self._meter.zones or {}).get(self._zone_id)
+        # try zone-provided unit if present
+        for attr in ("unit", "unit_name"):
+            val = getattr(zone, attr, None) if zone is not None else None
+            if isinstance(val, str) and val.strip():
+                u = val.strip().lower().replace(" ", "").replace("*", "").replace("⋅", "")
+                if u in ("квтч", "kwh"):
+                    return "kWh"
+                if u in ("м3", "m3", "кубм", "м³"):
+                    return "m³"
+                if u in ("гкал", "gcal"):
+                    return "Gcal"
+                return val.strip()
+        _dc, unit = _guess_meter_resource(self._meter, self._account)
+        return unit
+
+    @property
+    def state(self) -> Optional[float]:
+        zone = (self._meter.zones or {}).get(self._zone_id)
+        if zone is None:
+            return None
+        value = zone.last_indication
+        if value is None:
+            value = zone.today_indication
+        if value is None:
+            return None
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    @property
+    def extra_state_attributes(self):
+        attributes = super().extra_state_attributes
+        met = self._meter
+        zone = (met.zones or {}).get(self._zone_id)
+        attributes["meter_code"] = met.code
+        attributes["meter_id"] = met.id
+        attributes["zone"] = self._zone_id
+        if zone is not None:
+            for attr in ("name", "tariff", "today_indication", "last_indication", "cost", "unit", "unit_name"):
+                if hasattr(zone, attr):
+                    val = getattr(zone, attr)
+                    if val is not None:
+                        attributes[f"zone_{attr}"] = val
+        last_indications_date = met.last_indications_date
+        attributes[ATTR_LAST_INDICATIONS_DATE] = (
+            None if last_indications_date is None else last_indications_date.isoformat()
+        )
+        return attributes
+
+    @property
+    def sensor_related_attributes(self) -> Optional[Mapping[str, Any]]:
+        return None
+
+    @classmethod
+    async def async_refresh_accounts(
+        cls: Type[_TLkcomuInterRAOEntity],
+        entities: Dict[Hashable, _TLkcomuInterRAOEntity],
+        account: "Account",
+        config_entry: ConfigEntry,
+        account_config: ConfigType,
+    ):
+        new_entities = []
+        if isinstance(account, AbstractAccountWithMeters):
+            try:
+                meters = await account.async_get_meters()
+            except Exception:
+                _LOGGER.exception(
+                    "[%s][meter_indications] Failed to load meters",
+                    mask_username(account.code),
+                )
+                return None
+
+            for meter_id, meter in meters.items():
+                zones = meter.zones or {}
+                for zone_id in zones.keys():
+                    entity_key = (account.id, meter_id, str(zone_id), "indication")
+                    try:
+                        entity = entities[entity_key]
+                    except KeyError:
+                        entity = cls(account, account_config, meter=meter, zone_id=str(zone_id))
+                        entities[entity_key] = entity
+                        new_entities.append(entity)
+                    else:
+                        entity._meter = meter
+                        if entity.enabled:
+                            entity.async_schedule_update_ha_state(force_refresh=True)
+        return new_entities or None
+
+    async def async_update_internal(self) -> None:
+        meters = await self._account.async_get_meters()
+        meter = meters.get(self._meter.id)
+        if meter is None:
+            self.hass.async_create_task(self.async_remove())
+        else:
+            self._meter = meter
+
 async_setup_entry = make_common_async_setup_entry(
     LkcomuAccount,
     LkcomuLastInvoice,
     LkcomuMeter,
+    LkcomuMeterIndication,
 )
